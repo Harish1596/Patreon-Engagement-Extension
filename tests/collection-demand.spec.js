@@ -75,6 +75,17 @@ for (const format of ["Markdown", "EPUB", "Single Markdown", "Single EPUB"]) tes
       const nav = entries.find(entry => entry.name === "EPUB/nav.xhtml").data.toString();
       expect(nav).toContain("chapters/001/post.xhtml"); expect(nav).toContain("chapters/003/post.xhtml");
       expect(nav).not.toContain("chapters/002/post.xhtml");
+      const chapterPaths = ["EPUB/chapters/001/post.xhtml", "EPUB/chapters/003/post.xhtml"];
+      const xhtml = chapterPaths.map(path => entries.find(entry => entry.name === path).data.toString());
+      const links = await page.evaluate(chapters => chapters.map(chapter => {
+        const doc = new DOMParser().parseFromString(chapter, "application/xml");
+        return [...doc.querySelectorAll('nav[aria-label="Chapter navigation"] a')]
+          .map(link => link.getAttribute("href"));
+      }), xhtml);
+      expect(links).toEqual([
+        ["../../nav.xhtml", "../003/post.xhtml"],
+        ["../001/post.xhtml", "../../nav.xhtml"]
+      ]);
     } else expect(entries.map(entry => entry.name)).toEqual([
       `001 - First post.${format === "EPUB" ? "epub" : "md"}`, `003 - Third post.${format === "EPUB" ? "epub" : "md"}`
     ]);

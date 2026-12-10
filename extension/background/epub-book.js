@@ -6,7 +6,12 @@
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   const number = index => String(index + 1).padStart(3, "0");
   const chapterPath = index => `chapters/${number(index)}/post.xhtml`;
-  const container = '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>';
+  const container = `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
 
   async function write({ job, output, chapterBytes, fileFor, check, progress }) {
     const included = Array.from({ length: job.count }, (_, index) => index).filter(index => !job.entries[index].skipped);
@@ -118,10 +123,20 @@
             // Image resources retain the existing bounded streaming path.
             const original = await take(size);
             if (((updateCrc32(0xffffffff, original) ^ 0xffffffff) >>> 0) !== header.getUint32(10, true)) throw new Error("A chapter resource is corrupt.");
-            const position = included.indexOf(index), previous = included[position - 1], next = included[position + 1];
-            const navigation = `<nav aria-label="Chapter navigation"><p>${previous === undefined ? "" : `<a href="../${number(previous)}/post.xhtml">Previous chapter</a> · `}<a href="../../nav.xhtml">Contents</a>${next === undefined ? "" : ` · <a href="../${number(next)}/post.xhtml">Next chapter</a>`}</p></nav>`;
+            const position = included.indexOf(index);
+            const previous = included[position - 1];
+            const next = included[position + 1];
+            const previousLink = previous === undefined
+              ? ""
+              : `<a href="../${number(previous)}/post.xhtml">Previous chapter</a> · `;
+            const nextLink = next === undefined
+              ? ""
+              : ` · <a href="../${number(next)}/post.xhtml">Next chapter</a>`;
+            const navigation = `<nav aria-label="Chapter navigation">
+  <p>${previousLink}<a href="../../nav.xhtml">Contents</a>${nextLink}</p>
+</nav>`;
             const source = new TextDecoder("utf-8", { fatal: true }).decode(original);
-            await text(target, source.replace(/<nav aria-label="Chapter navigation">[\s\S]*?<\/nav>(?=<\/body>)/, navigation));
+            await text(target, source.replace(/<nav aria-label="Chapter navigation">[\s\S]*?<\/nav>(?=\s*<\/body>)/, navigation));
           } else if (target) await add(target, size, header.getUint32(10, true), payload(size));
           else for await (const ignored of payload(size)) { void ignored; }
         }
@@ -145,14 +160,72 @@
     const languages = [...new Set(job.entries.filter(entry => !entry.skipped).map(entry => entry.language))];
     const language = languages.length === 1 ? languages[0] : "und";
     const title = xml(job.book.title);
-    const page = (heading, content) => `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${xml(language)}" xml:lang="${xml(language)}"><head><title>${heading}</title><link rel="stylesheet" type="text/css" href="styles.css"/></head><body>${content}</body></html>`;
-    const links = included.map(index => `<li><a href="${chapterPath(index)}">${xml(job.entries[index].title)}</a></li>`).join("");
-    await text("EPUB/title.xhtml", page(title, `<h1>${title}</h1><dl class="metadata"><div><dt>Creator</dt><dd>${xml(creators.join(", ") || "Not available")}</dd></div><div><dt>Download time</dt><dd>${xml(job.book.downloadedAt)}</dd></div><div><dt>Source</dt><dd><a href="${xml(job.book.source)}">${xml(job.book.source)}</a></dd></div></dl><p>${included.length} chapters</p><p><a href="nav.xhtml">Contents</a></p>`));
-    await text("EPUB/nav.xhtml", page("Contents", `<nav epub:type="toc" id="toc"><h1>Contents</h1><ol>${links}</ol></nav>`));
-    const items = manifest.map((item, index) => `<item id="image-${index}" href="${item.name}" media-type="${item.type}"/>`).join("");
-    const chapters = included.map(index => `<item id="chapter-${index}" href="${chapterPath(index)}" media-type="application/xhtml+xml"/>`).join("");
-    const spine = included.map(index => `<itemref idref="chapter-${index}"/>`).join("");
-    await text("EPUB/package.opf", `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">urn:uuid:${job.id}</dc:identifier><dc:title>${title}</dc:title>${creators.map(creator => `<dc:creator>${xml(creator)}</dc:creator>`).join("")}<dc:source>${xml(job.book.source)}</dc:source><dc:language>${xml(language)}</dc:language><meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/, "Z")}</meta></metadata><manifest><item id="title" href="title.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="css" href="styles.css" media-type="text/css"/>${chapters}${items}</manifest><spine><itemref idref="title"/><itemref idref="nav"/>${spine}</spine></package>`);
+    const source = xml(job.book.source);
+    const creatorNames = xml(creators.join(", ") || "Not available");
+    const downloadedAt = xml(job.book.downloadedAt);
+    const page = (heading, content) => `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${xml(language)}" xml:lang="${xml(language)}">
+  <head>
+    <title>${heading}</title>
+    <link rel="stylesheet" type="text/css" href="styles.css"/>
+  </head>
+  <body>
+    ${content}
+  </body>
+</html>`;
+    const frontMatter = `<h1>${title}</h1>
+<dl class="metadata">
+  <div><dt>Creator</dt><dd>${creatorNames}</dd></div>
+  <div><dt>Download time</dt><dd>${downloadedAt}</dd></div>
+  <div><dt>Source</dt><dd><a href="${source}">${source}</a></dd></div>
+</dl>
+<p>${included.length} chapters</p>
+<p><a href="nav.xhtml">Contents</a></p>`;
+    await text("EPUB/title.xhtml", page(title, frontMatter));
+
+    const links = included.map(index =>
+      `    <li><a href="${chapterPath(index)}">${xml(job.entries[index].title)}</a></li>`
+    ).join("\n");
+    const contents = `<nav epub:type="toc" id="toc">
+  <h1>Contents</h1>
+  <ol>
+${links}
+  </ol>
+</nav>`;
+    await text("EPUB/nav.xhtml", page("Contents", contents));
+
+    const items = manifest.map((item, index) =>
+      `    <item id="image-${index}" href="${item.name}" media-type="${item.type}"/>`
+    ).join("\n");
+    const chapters = included.map(index =>
+      `    <item id="chapter-${index}" href="${chapterPath(index)}" media-type="application/xhtml+xml"/>`
+    ).join("\n");
+    const spine = included.map(index => `    <itemref idref="chapter-${index}"/>`).join("\n");
+    const creatorElements = creators.map(creator => `    <dc:creator>${xml(creator)}</dc:creator>`).join("\n");
+    const modifiedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    await text("EPUB/package.opf", `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="book-id">urn:uuid:${job.id}</dc:identifier>
+    <dc:title>${title}</dc:title>
+${creatorElements}
+    <dc:source>${source}</dc:source>
+    <dc:language>${xml(language)}</dc:language>
+    <meta property="dcterms:modified">${modifiedAt}</meta>
+  </metadata>
+  <manifest>
+    <item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+${chapters}
+${items}
+  </manifest>
+  <spine>
+    <itemref idref="title"/>
+    <itemref idref="nav"/>
+${spine}
+  </spine>
+</package>`);
     const centralSize = directory.reduce((sum, parts) => sum + parts[0].length + parts[1].length, 0);
     if (offset + centralSize + 22 > 0xffffffff) throw new Error("The EPUB exceeds the ZIP limits.");
     for (const parts of directory) for (const bytes of parts) await output(bytes);

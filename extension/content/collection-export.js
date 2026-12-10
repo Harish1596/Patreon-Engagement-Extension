@@ -4,6 +4,14 @@
   const { fileStem, fileFromSnapshot } = globalThis.PatreonExporter;
   const archive = globalThis.PatreonArchiveStream;
   const POST_PATH = /^(?:\/posts\/\d+|\/[^/]+\/posts\/(?:[^/]+-)?\d+)\/?$/;
+  const FORMATS = {
+    epub: { outputFormat: "epub", label: "EPUB", extension: "zip" },
+    pdf: { outputFormat: "pdf", label: "PDF", extension: "zip" },
+    markdown: { outputFormat: "markdown", label: "Markdown", extension: "zip" },
+    "epub-book": { outputFormat: "epub", label: "EPUB", extension: "epub", documentLabel: "EPUB book" },
+    "pdf-book": { outputFormat: "pdf-book", label: "PDF", extension: "pdf", documentLabel: "PDF book" },
+    "markdown-book": { outputFormat: "markdown", label: "Markdown", extension: "md", documentLabel: "Markdown file" }
+  };
   let host;
   let shadow;
   let trigger;
@@ -756,24 +764,107 @@
     return { ...metadata, data: chunks.join("") };
   }
 
+  async function prepareChapters(prepared, operation, offset, { outputFormat, label, documentLabel }) {
+    const signal = operation.controller.signal;
+    counts(operation);
+    for (let index = 0; index < checkpoint.count; index++) {
+      const postIndex = offset + index;
+      const url = prepared.postUrls[postIndex];
+      if (checkpoint.entries[index]) {
+        if (!checkpoint.entries[index].skipped) updateReportPost(url, "prepared", "Retained chapter reused.");
+        continue;
+      }
+      try {
+        currentPost(postIndex, prepared.count, prepared.postTitles?.[postIndex]);
+        detail("bytes", "");
+        report(`Building post ${postIndex + 1} of ${prepared.count}…`);
+        setProgress("Building posts", offset + checkpoint.entries.filter(Boolean).length, prepared.count);
+        const result = await waitFor(call(api.runtime, "sendMessage", {
+          type: "BUILD_COLLECTION_EXPORT", token: requestToken, format: "snapshot", index: postIndex, operationId: operation.id
+        }), signal);
+        checkOperation(operation);
+        if (result?.skippedPost?.url === url) {
+          const skipped = await archive.request("SKIP", { id: checkpoint.id, index }, signal);
+          checkOperation(operation);
+          if (!skipped.skipped) throw new Error("The skipped chapter could not be recorded.");
+          checkpoint.entries[index] = skipped.entry;
+          updateReportPost(url, "skipped", result.skippedPost.reason);
+          counts(operation);
+          continue;
+        }
+        if (!result?.files?.length) {
+          throw Object.assign(new Error(result?.error || "The post did not produce a file."), {
+            permissionDenied: result?.permissionDenied === true
+          });
+        }
+        const sourceFile = result.files[0];
+        currentPost(postIndex, prepared.count, sourceFile.title);
+        (prepared.postTitles ||= [])[postIndex] = sourceFile.title;
+        const row = downloadReport?.posts.find(post => post.url === url);
+        if (row) row.title = cleanReportText(sourceFile.title);
+        if (sourceFile.cached) operation.cached.add(index);
+        counts(operation);
+        report(sourceFile.cached ? "Reading cached chapter…" : "Receiving chapter…");
+        const snapshotFile = await receiveFile(requestToken, sourceFile, postIndex, signal, operation);
+        if (snapshotFile.extension !== "snapshot") throw new Error("The collection returned an invalid source snapshot.");
+        report(`Formatting ${label} chapter…`);
+        setProgress("Formatting chapter");
+        const chapter = documentLabel && outputFormat !== "pdf-book" ? { index, count: checkpoint.count } : undefined;
+        const file = await fileFromSnapshot(JSON.parse(snapshotFile.data), outputFormat, url, chapter, signal);
+        checkOperation(operation);
+        checkpoint.entries[index] = await archive.store(checkpoint.id, index, decodeFile(file, postIndex, prepared.count), signal, progress => {
+          if (activeOperation !== operation || signal.aborted) return;
+          byteProgress("Compressing and saving chapter", progress.read, progress.total, progress.done);
+          detail("bytes", `${bytes(progress.read)} of ${bytes(progress.total)} · Compressed ${bytes(progress.stored)}`);
+        });
+        checkOperation(operation);
+        updateReportPost(url, "prepared", "Chapter prepared and saved for packaging.");
+        counts(operation);
+      } catch (error) {
+        checkOperation(operation);
+        checkpoint.error = `Post ${postIndex + 1}: ${error.message || "Export failed."}`;
+        operation.failed.add(index);
+        updateReportPost(url, "failed", error.message || "Export failed.");
+        counts(operation);
+        if (error.permissionDenied) break;
+      }
+    }
+  }
+
+  async function handOffPart(prepared, operation, offset, documentLabel) {
+    const signal = operation.controller.signal;
+    reportState("Chapters prepared. Packaging the collection file.");
+    const packagingLabel = documentLabel ? `Assembling ${documentLabel}` : "Packaging collection ZIP";
+    report(`${packagingLabel}…`);
+    setProgress(packagingLabel);
+    // Register before PACKAGE: a small native download can finish before its
+    // request reply arrives. Keep results attached to this attempt and part.
+    const urls = prepared.postUrls.slice(offset, offset + checkpoint.count)
+      .filter((url, index) => !checkpoint.entries[index].skipped);
+    const partResult = { urls, state: "pending", started: false };
+    downloadReport?.parts.set(checkpoint.id, partResult);
+    const packaged = await archive.request("PACKAGE", { id: checkpoint.id, operationId: operation.id }, signal);
+    checkOperation(operation);
+    if (!packaged.started) throw new Error("The collection download could not be started.");
+    operation.handedOff = true;
+    partResult.started = true;
+    applyPartResult(partResult);
+    reportState("Collection file handed to the browser.");
+    setBusy(true);
+  }
+
   async function run(format, start = checkpoint?.offset || 0, continuation = false) {
     if (contextLost) { showRefreshRequired(); return; }
     if (busy) return;
     if (checkpoint && checkpoint.format !== format) start = 0;
-    const book = format === "epub-book";
-    const pdfBook = format === "pdf-book";
-    const pdf = pdfBook || format === "pdf";
-    const markdownBook = format === "markdown-book";
-    const single = book || markdownBook || pdfBook;
-    const extension = book ? "epub" : markdownBook ? "md" : pdfBook ? "pdf" : "zip";
-    const outputFormat = book ? "epub" : markdownBook ? "markdown" : format;
-    const documentLabel = book ? "EPUB book" : pdfBook ? "PDF book" : "Markdown file";
-    const label = pdf ? "PDF" : outputFormat === "epub" ? "EPUB" : "Markdown";
+    const settings = FORMATS[format];
+    const { outputFormat, label, extension, documentLabel } = settings;
+    const buildingLabel = documentLabel ? `Building ${documentLabel}` : `Building ${label} files`;
     const operation = beginOperation();
     const signal = operation.controller.signal;
     setBusy(true);
-    setProgress(single ? `Building ${documentLabel}` : `Building ${label} files`);
-    report(single ? `Building ${documentLabel}…` : `Building ${label} files…`);
+    setProgress(buildingLabel);
+    report(`${buildingLabel}…`);
     let prepared;
     try {
       prepared = await waitFor(call(api.runtime, "sendMessage", {
@@ -791,7 +882,7 @@
         prepareDownloadReport(prepared, discoveryCache?.discovered);
       }
       downloadReport.mode = format;
-      downloadReport.format = single ? `Single ${label}` : `${label} files (ZIP)`;
+      downloadReport.format = documentLabel ? `Single ${label}` : `${label} files (ZIP)`;
       // Retry state comes from committed disk entries, not previous failed attempts.
       for (const post of downloadReport.posts) if (post.status !== "skipped" && !handedOff(post)) { post.status = "ready"; post.reason = ""; }
       reportState(start ? "Building the next part. Earlier parts were handed to the browser." : "Building chapters. No collection file downloaded yet.");
@@ -812,70 +903,27 @@
       catch { checkOperation(operation); }
       if (!staged) {
         // Rebuild disk files only if the browser lost their temporary directory.
-        await archive.request("CREATE", { id: checkpoint.id, count: checkpoint.count,
-          filename: `${fileStem(collectionTitle())}${suffix}.${extension}`,
-          ...(single ? { ...(markdownBook ? { markdown: true } : {}), book: { ...(pdfBook ? { format: "pdf" } : {}), title: `${collectionTitle()}${suffix}`, source: `${location.origin}${location.pathname}`,
-            downloadedAt: new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "long" }).format(new Date()) } } : {}) }, signal);
+        const archiveDetails = {
+          id: checkpoint.id,
+          count: checkpoint.count,
+          filename: `${fileStem(collectionTitle())}${suffix}.${extension}`
+        };
+        if (documentLabel) {
+          archiveDetails.book = {
+            title: `${collectionTitle()}${suffix}`,
+            source: `${location.origin}${location.pathname}`,
+            downloadedAt: new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "long" }).format(new Date())
+          };
+          if (outputFormat === "markdown") archiveDetails.markdown = true;
+          if (outputFormat === "pdf-book") archiveDetails.book.format = "pdf";
+        }
+        await archive.request("CREATE", archiveDetails, signal);
         checkpoint.entries = [];
       } else {
         checkpoint.entries = staged.entries;
       }
-      counts(operation);
-      for (let index = 0; index < checkpoint.count; index++) {
-        const postIndex = offset + index;
-        if (checkpoint.entries[index]) {
-          if (!checkpoint.entries[index].skipped) updateReportPost(prepared.postUrls[postIndex], "prepared", "Retained chapter reused.");
-          continue;
-        }
-        try {
-          currentPost(postIndex, prepared.count, prepared.postTitles?.[postIndex]);
-          detail("bytes", "");
-          report(`Building post ${postIndex + 1} of ${prepared.count}…`);
-          setProgress("Building posts", offset + checkpoint.entries.filter(Boolean).length, prepared.count);
-          const result = await waitFor(call(api.runtime, "sendMessage", {
-            type: "BUILD_COLLECTION_EXPORT", token: requestToken, format: "snapshot", index: postIndex, operationId: operation.id
-          }), signal);
-          checkOperation(operation);
-          if (result?.skippedPost?.url === prepared.postUrls[postIndex]) {
-            const skipped = await archive.request("SKIP", { id: checkpoint.id, index }, signal);
-            checkOperation(operation);
-            if (!skipped.skipped) throw new Error("The skipped chapter could not be recorded.");
-            checkpoint.entries[index] = skipped.entry;
-            updateReportPost(prepared.postUrls[postIndex], "skipped", result.skippedPost.reason);
-            counts(operation);
-            continue;
-          }
-          if (!result?.files?.length) throw Object.assign(new Error(result?.error || "The post did not produce a file."), { permissionDenied: result?.permissionDenied === true });
-          currentPost(postIndex, prepared.count, result.files[0].title);
-          (prepared.postTitles ||= [])[postIndex] = result.files[0].title;
-          const row = downloadReport?.posts.find(post => post.url === prepared.postUrls[postIndex]);
-          if (row) row.title = cleanReportText(result.files[0].title);
-          if (result.files[0].cached) operation.cached.add(index);
-          counts(operation);
-          report(result.files[0].cached ? "Reading cached chapter…" : "Receiving chapter…");
-          let file = await receiveFile(requestToken, result.files[0], postIndex, signal, operation);
-          if (file.extension !== "snapshot") throw new Error("The collection returned an invalid source snapshot.");
-          report(`Formatting ${label} chapter…`);
-          setProgress("Formatting chapter");
-          file = await fileFromSnapshot(JSON.parse(file.data), outputFormat, prepared.postUrls[postIndex], (book || markdownBook) ? { index, count: checkpoint.count } : undefined, signal);
-          checkOperation(operation);
-          checkpoint.entries[index] = await archive.store(checkpoint.id, index, decodeFile(file, postIndex, prepared.count), signal, progress => {
-            if (activeOperation !== operation || signal.aborted) return;
-            byteProgress("Compressing and saving chapter", progress.read, progress.total, progress.done);
-            detail("bytes", `${bytes(progress.read)} of ${bytes(progress.total)} · Compressed ${bytes(progress.stored)}`);
-          });
-          checkOperation(operation);
-          updateReportPost(prepared.postUrls[postIndex], "prepared", "Chapter prepared and saved for packaging.");
-          counts(operation);
-        } catch (error) {
-          checkOperation(operation);
-          checkpoint.error = `Post ${postIndex + 1}: ${error.message || "Export failed."}`;
-          operation.failed.add(index);
-          updateReportPost(prepared.postUrls[postIndex], "failed", error.message || "Export failed.");
-          counts(operation);
-          if (error.permissionDenied) break;
-        }
-      }
+      await prepareChapters(prepared, operation, offset, settings);
+      checkOperation(operation);
       if (checkpoint.entries.filter(Boolean).length !== checkpoint.count) {
         setProgress();
         setBusy(false);
@@ -899,22 +947,8 @@
         showOptions("No supported text posts in this part. Choose another format.");
         return;
       }
-      reportState("Chapters prepared. Packaging the collection file.");
-      report(single ? `Assembling ${documentLabel}…` : "Packaging collection ZIP…");
-      setProgress(single ? `Assembling ${documentLabel}` : "Packaging collection ZIP");
-      // Register before PACKAGE: a small native download can finish before its
-      // request reply arrives. Keep results attached to this attempt and part.
-      const partResult = { urls: prepared.postUrls.slice(offset, offset + checkpoint.count).filter((url, index) => !checkpoint.entries[index].skipped),
-        state: "pending", started: false };
-      downloadReport?.parts.set(checkpoint.id, partResult);
-      const packaged = await archive.request("PACKAGE", { id: checkpoint.id, operationId: operation.id }, signal);
+      await handOffPart(prepared, operation, offset, documentLabel);
       checkOperation(operation);
-      if (!packaged.started) throw new Error("The collection download could not be started.");
-      operation.handedOff = true;
-      partResult.started = true;
-      applyPartResult(partResult);
-      reportState("Collection file handed to the browser.");
-      setBusy(true);
       // The browser now owns the disk-backed archive until completion/interrupt.
       const next = offset + checkpoint.count;
       checkpoint = null;
@@ -928,8 +962,8 @@
         finishOperation(operation); setBusy(false);
         return run(format, next, true);
       }
-      showOptions(parts > 1 ? `${parts} ${single ? documentLabel : `${label} ZIP`} part downloads started.`
-        : single ? `${documentLabel} download started.` : `${label} ZIP download started.`);
+      const downloadLabel = documentLabel || `${label} ZIP`;
+      showOptions(parts > 1 ? `${parts} ${downloadLabel} part downloads started.` : `${downloadLabel} download started.`);
 
     } catch (error) {
       if (signal.aborted || activeOperation !== operation) return;
@@ -972,26 +1006,305 @@
     shadow = host.attachShadow({ mode: "open" });
     const style = element("style");
     style.textContent = `
-      :host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}
-      .trigger{position:fixed;right:20px;bottom:20px;z-index:2147483646;border:1px solid #dedee3;border-radius:999px;padding:10px 16px;color:#202026;background:#fff;box-shadow:0 8px 30px #0003;font:650 14px/1.4 system-ui,sans-serif;cursor:pointer}
-      .trigger:hover{background:#f4f4f6}
-      section{position:fixed;right:20px;bottom:74px;z-index:2147483647;width:400px;max-width:calc(100vw - 24px);padding:22px;border:1px solid #dedee3;border-radius:16px;color:#202026;background:#fff;box-shadow:0 12px 48px #0003;font:14px/1.5 system-ui,sans-serif;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#a0a0aa transparent}
-      header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
-      h2{margin:0;font-size:20px;font-weight:700;letter-spacing:-.02em}
-      p{margin:0;color:#60606c;font-size:13px}
-      .intro{margin-bottom:16px}
-      .close{min-height:36px;padding:7px 11px;border:1px solid #dedee3;border-radius:8px;color:inherit;background:#f4f4f6;font:inherit;cursor:pointer}
-      .dismiss{display:grid;place-items:center;width:44px;min-height:44px;padding:8px;background:transparent}
-      .dismiss svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
-      .close:hover:enabled{background:#e9e9ee}.close:disabled{opacity:.5;cursor:default}
-      iframe{display:block;width:100%;height:252px;border:0;margin:0}
-      progress{display:block;width:100%;height:6px;margin:16px 0 0;accent-color:#b82d47}
-      #collection-export-status{margin:14px 0 0;color:inherit;font-size:13px;font-weight:550}
-      [data-tone=error]{color:#a32037!important}[data-tone=success]{color:#216e39!important}
-      :focus-visible{outline:2px solid #b82d47;outline-offset:3px}
-      ::selection{color:#fff;background:#35353d}
-      @media(max-width:480px){section{right:12px;bottom:72px;padding:18px}.trigger{right:12px}}
-      @media(prefers-color-scheme:dark){.trigger,section{color:#f2f2f5;background:#232326;border-color:#48484e;scrollbar-color:#666671 transparent}.trigger:hover,.close{background:#2d2d32}.close{border-color:#4d4d56}.dismiss{background:transparent}.close:hover:enabled{background:#38383f}p{color:#b8b8c3}[data-tone=error]{color:#ff9bac!important}[data-tone=success]{color:#82d99b!important}:focus-visible{outline-color:#ff9bac}}
+      :host {
+        all: initial;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none!important;
+      }
+      .trigger {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 2147483646;
+        border: 1px solid #dedee3;
+        border-radius: 999px;
+        padding: 10px 16px;
+        color: #202026;
+        background: #fff;
+        box-shadow: 0 8px 30px #0003;
+        font: 650 14px/1.4 system-ui,sans-serif;
+        cursor: pointer;
+      }
+      .trigger:hover {
+        background: #f4f4f6;
+      }
+      section {
+        position: fixed;
+        right: 20px;
+        bottom: 74px;
+        z-index: 2147483647;
+        width: 400px;
+        max-width: calc(100vw - 24px);
+        padding: 22px;
+        border: 1px solid #dedee3;
+        border-radius: 16px;
+        color: #202026;
+        background: #fff;
+        box-shadow: 0 12px 48px #0003;
+        font: 14px/1.5 system-ui,sans-serif;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: #a0a0aa transparent;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 8px;
+      }
+      h2 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -.02em;
+      }
+      p {
+        margin: 0;
+        color: #60606c;
+        font-size: 13px;
+      }
+      .intro {
+        margin-bottom: 16px;
+      }
+      .close {
+        min-height: 36px;
+        padding: 7px 11px;
+        border: 1px solid #dedee3;
+        border-radius: 8px;
+        color: inherit;
+        background: #f4f4f6;
+        font: inherit;
+        cursor: pointer;
+      }
+      .dismiss {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        min-height: 44px;
+        padding: 8px;
+        background: transparent;
+      }
+      .dismiss svg {
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2;
+        stroke-linecap: round;
+      }
+      .close:hover:enabled {
+        background: #e9e9ee;
+      }
+      .close:disabled {
+        opacity: .5;
+        cursor: default;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 252px;
+        border: 0;
+        margin: 0;
+      }
+      progress {
+        display: block;
+        width: 100%;
+        height: 6px;
+        margin: 16px 0 0;
+        accent-color: #b82d47;
+      }
+      #collection-export-status {
+        margin: 14px 0 0;
+        color: inherit;
+        font-size: 13px;
+        font-weight: 550;
+      }
+      [data-tone=error] {
+        color: #a32037!important;
+      }
+      [data-tone=success] {
+        color: #216e39!important;
+      }
+      :focus-visible {
+        outline: 2px solid #b82d47;
+        outline-offset: 3px;
+      }
+      ::selection {
+        color: #fff;
+        background: #35353d;
+      }
+      @media (max-width:480px) {
+        section {
+          right: 12px;
+          bottom: 72px;
+          padding: 18px;
+        }
+        .trigger {
+          right: 12px;
+        }
+      }
+      @media (prefers-color-scheme:dark) {
+        .trigger,section {
+          color: #f2f2f5;
+          background: #232326;
+          border-color: #48484e;
+          scrollbar-color: #666671 transparent;
+        }
+        .trigger:hover,.close {
+          background: #2d2d32;
+        }
+        .close {
+          border-color: #4d4d56;
+        }
+        .dismiss {
+          background: transparent;
+        }
+        .close:hover:enabled {
+          background: #38383f;
+        }
+        p {
+          color: #b8b8c3;
+        }
+        [data-tone=error] {
+          color: #ff9bac!important;
+        }
+        [data-tone=success] {
+          color: #82d99b!important;
+        }
+        :focus-visible {
+          outline-color: #ff9bac;
+        }
+      }
+      .progress-details p {
+        margin: 4px 0;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .progress-details [data-progress-current] {
+        color: inherit;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .progress-details {
+        margin-top: 12px;
+      }
+      .progress-details summary {
+        color: #60606c;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .progress-details[open] summary {
+        margin-bottom: 8px;
+      }
+      section {
+        max-height: calc(100vh - 98px);
+        max-height: calc(100dvh - 98px);
+        overflow: auto;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .controls:not(:has(>button:not([hidden]))) {
+        display: none;
+      }
+      .download-report {
+        margin-top: 16px;
+        border-top: 1px solid #dedee3;
+        padding-top: 16px;
+        overflow-wrap: anywhere;
+      }
+      .download-report h3 {
+        margin: 0 0 8px;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .download-report h4 {
+        margin: 16px 0 8px;
+        font-size: 13px;
+        font-weight: 650;
+      }
+      .report-totals {
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        color: inherit;
+      }
+      .download-report .report-issues {
+        padding-left: 20px;
+        margin: 8px 0;
+        font-size: 13px;
+      }
+      .report-issues li {
+        margin: 12px 0;
+      }
+      .download-report p {
+        margin: 4px 0 8px;
+      }
+      .download-report a {
+        color: inherit;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .download-report strong {
+        font-size: 13px;
+      }
+      .download-report [hidden] {
+        display: none!important;
+      }
+      #collection-export-status {
+        overflow-wrap: anywhere;
+      }
+      @media (prefers-color-scheme:dark) {
+        .download-report {
+          border-color: #48484e;
+        }
+      }
+      @media (prefers-color-scheme:dark) {
+        .progress-details summary {
+          color: #b8b8c3;
+        }
+      }
+      section {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header,.controls {
+        flex: none;
+      }
+      .collection-body {
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+      }
+      .controls {
+        border-top: 1px solid #dedee3;
+        padding-top: 12px;
+      }
+      .format-options[aria-hidden=true] {
+        height: 0;
+        overflow: hidden;
+        visibility: hidden;
+      }
+      .retry {
+        font-weight: 650;
+      }
+      @media (prefers-color-scheme:dark) {
+        .controls {
+          border-color: #48484e;
+        }
+      }
     `;
     trigger = element("button", {
       type: "button", class: "trigger", "aria-haspopup": "dialog", "aria-expanded": "false"
@@ -1022,10 +1335,8 @@
     for (const name of ["current", "counts", "bytes", "elapsed"]) {
       details.append(element("p", { [`data-progress-${name}`]: "", ...(name === "elapsed" ? {} : { hidden: "" }) }));
     }
-    style.textContent += ".progress-details p{margin:4px 0;font-size:12px;overflow-wrap:anywhere}.progress-details [data-progress-current]{color:inherit;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.progress-details{margin-top:12px}.progress-details summary{color:#60606c;font-size:12px;cursor:pointer}.progress-details[open] summary{margin-bottom:8px}section{max-height:calc(100vh - 98px);max-height:calc(100dvh - 98px);overflow:auto}";
     body.append(details);
     const controls = element("div", { class: "controls" });
-    style.textContent += ".controls{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:12px}.controls:not(:has(>button:not([hidden]))){display:none}";
     const cancel = element("button", { type: "button", class: "close cancel", hidden: "" }, "Cancel");
     cancel.addEventListener("click", cancelOperation);
     const restart = element("button", { type: "button", class: "close restart", hidden: "" }, "Start again");
@@ -1035,14 +1346,12 @@
     const reportView = element("div", { class: "download-report", role: "region", "aria-label": "Download report", hidden: "" });
     reportView.append(element("h3", {}, "Download report"), element("p", { class: "report-totals", "aria-live": "polite" }), element("p", { class: "report-state" }),
       element("h4", { class: "report-issues-heading" }, "Failed posts"), element("ol", { class: "report-issues", "aria-label": "Failed posts" }));
-    style.textContent += `.download-report{margin-top:16px;border-top:1px solid #dedee3;padding-top:16px;overflow-wrap:anywhere}.download-report h3{margin:0 0 8px;font-size:15px;font-weight:650}.download-report h4{margin:16px 0 8px;font-size:13px;font-weight:650}.report-totals{font-size:13px;font-variant-numeric:tabular-nums;color:inherit}.download-report .report-issues{padding-left:20px;margin:8px 0;font-size:13px}.report-issues li{margin:12px 0}.download-report p{margin:4px 0 8px}.download-report a{color:inherit;text-decoration:underline;text-underline-offset:3px}.download-report strong{font-size:13px}.download-report [hidden]{display:none!important}#collection-export-status{overflow-wrap:anywhere}@media(prefers-color-scheme:dark){.download-report{border-color:#48484e}}`;
     body.append(reportView);
 
     const refresh = element("button", { type: "button", class: "close refresh-page", hidden: "" }, "Refresh page");
     refresh.addEventListener("click", () => location.reload());
     controls.append(cancel, restart, retry, refresh);
     dialog.append(header, body, controls);
-    style.textContent += `@media(prefers-color-scheme:dark){.progress-details summary{color:#b8b8c3}}section{display:flex;flex-direction:column;overflow:hidden}header,.controls{flex:none}.collection-body{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}.controls{border-top:1px solid #dedee3;padding-top:12px}.format-options[aria-hidden=true]{height:0;overflow:hidden;visibility:hidden}.retry{font-weight:650}@media(prefers-color-scheme:dark){.controls{border-color:#48484e}}`;
     trigger.addEventListener("click", () => {
       if (open) return close(true);
       open = true;
@@ -1083,7 +1392,7 @@
     const origin = extensionOrigin();
     if (!origin || event.origin !== origin) return;
     if (event.data.source === "patreon-reader-collection-export") {
-      if (!busy && ["epub", "pdf", "markdown", "epub-book", "pdf-book", "markdown-book"].includes(event.data.format)) run(event.data.format);
+      if (!busy && typeof event.data.format === "string" && Object.hasOwn(FORMATS, event.data.format)) run(event.data.format);
       return;
     }
     if (event.data.source === "patreon-reader-collection-permission-result") {
@@ -1166,11 +1475,13 @@
         || message.operationId !== activeOperation.id) {
         respond({ error: "The collection download is no longer active." }); return;
       }
+      const { label, documentLabel } = FORMATS[checkpoint.format];
+      const archiveLabel = documentLabel ? label : "ZIP";
       if (message.type === "COLLECTION_ARCHIVE_HANDOFF") {
         activeOperation.handedOff = true;
         setBusy(true);
-        report(checkpoint.format === "epub-book" ? "Starting EPUB download…" : checkpoint.format === "pdf-book" ? "Starting PDF download…" : checkpoint.format === "markdown-book" ? "Starting Markdown download…" : "Starting ZIP download…");
-        setProgress(checkpoint.format === "epub-book" ? "Starting EPUB download" : checkpoint.format === "pdf-book" ? "Starting PDF download" : checkpoint.format === "markdown-book" ? "Starting Markdown download" : "Starting ZIP download");
+        report(`Starting ${archiveLabel} download…`);
+        setProgress(`Starting ${archiveLabel} download`);
         respond({ handedOff: true });
       } else {
         if (!Number.isSafeInteger(message.current) || !Number.isSafeInteger(message.total)
@@ -1181,10 +1492,15 @@
         }
         currentPost(message.index + (checkpoint.offset || 0), checkpoint.total || message.total, message.name, "File");
         if (message.stage === "finalize") {
-          report(checkpoint.format === "epub-book" ? "Finalizing EPUB…" : checkpoint.format === "pdf-book" ? "Finalizing PDF…" : checkpoint.format === "markdown-book" ? "Finalizing Markdown…" : "Finalizing ZIP…");
-          setProgress(checkpoint.format === "epub-book" ? "Finalizing EPUB" : checkpoint.format === "pdf-book" ? "Finalizing PDF" : checkpoint.format === "markdown-book" ? "Finalizing Markdown" : "Finalizing ZIP");
-        } else if (message.stage === "render") { report("Generating PDF pages…"); setProgress("Generating PDF pages"); }
-        else byteProgress(checkpoint.format === "pdf-book" ? "Assembling PDF book" : checkpoint.format === "epub-book" ? "Assembling EPUB book" : checkpoint.format === "markdown-book" ? "Assembling Markdown file" : "Packaging collection ZIP", message.bytesCopied, message.bytesTotal);
+          report(`Finalizing ${archiveLabel}…`);
+          setProgress(`Finalizing ${archiveLabel}`);
+        } else if (message.stage === "render") {
+          report("Generating PDF pages…");
+          setProgress("Generating PDF pages");
+        } else {
+          const packagingLabel = documentLabel ? `Assembling ${documentLabel}` : "Packaging collection ZIP";
+          byteProgress(packagingLabel, message.bytesCopied, message.bytesTotal);
+        }
         detail("bytes", `${bytes(message.bytesCopied)} of ${bytes(message.bytesTotal)} packaged`);
         respond({ reported: true });
       }
@@ -1224,7 +1540,7 @@
       respond({ reported: true });
       return;
     }
-    if (!["epub", "markdown", "epub-book", "markdown-book", "pdf", "pdf-book"].includes(message.format)) {
+    if (typeof message.format !== "string" || !Object.hasOwn(FORMATS, message.format)) {
       respond({ error: "The collection export format is invalid." });
       return;
     }

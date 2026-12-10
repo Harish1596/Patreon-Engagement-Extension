@@ -4,6 +4,55 @@ Dated verification records for the Patreon extension. These are historical
 results, not claims that every browser or live-site variant is currently verified.
 Use [TESTING.md](../TESTING.md) for current commands and the release checklist.
 
+## December 10, 2026 — Export readability refactors
+
+Formatted the panel styles and EPUB templates, extracted collection chapter
+preparation and browser handoff, and made the PDF image-header reads and
+bounded PNG adapter easier to inspect.
+
+- `npm run check` passed for 100 JavaScript files.
+  `npm run test:tooling` passed all 164 cases.
+- `npm test -- --workers=2` passed 174 Chrome cases with three Brave-only
+  skips. `npm run test:brave -- --workers=2` passed all 177 cases, including
+  installed PDF downloads. A focused case verified navigation across a skipped
+  EPUB chapter in both browsers.
+- The initial refactor sent combined PDF chapters through the individual PDF
+  path. Restoring the structured chapter format resolved the timeout. The
+  focused PDF and download-completion rerun passed all 11 cases.
+- Parsed panel CSS matched the previous rules in cascade order. An ad hoc
+  comparison of 14,000 synthetic image headers matched the previous PDF
+  dimensions and rejection results. `node scripts/vendor-pdf.js` reproduced the
+  checked-in vendor assets.
+- Packaging validated all 54 entries in a temporary ZIP of the current source.
+  The existing Chrome Web Store ZIP kept its original checksum.
+
+Verification used local fixtures and the installed extension. Live Patreon and
+Chrome Web Store review were outside this checkpoint.
+
+## December 10, 2026 — Chrome Web Store code readability
+
+Chrome Web Store review flagged the legacy Internet Explorer `Object.create`
+fallback in the minified pdfmake bundle. Version 1.2.3 packages the patched,
+unminified pdfmake 0.3.13 browser build. It uses native `Object.create` and
+`globalThis` and removes unused FileSaver and Blob-worker code generation.
+The PDF worker still uses bounded PNG inflation and produces local PDF bytes.
+
+- `npm run check` passed for 99 JavaScript files. `npm run test:tooling` passed
+  all 164 cases, including the bundle and import regression.
+- `npm test -- --workers=2` passed 174 Chrome cases and skipped three Brave-only
+  cases. `npm run test:brave -- --workers=2` passed all 177 cases, including
+  installed post PDFs, combined collection PDFs and PDF entries inside ZIPs.
+  The initial sandboxed browser launches failed before app code. Both suites
+  passed with elevated browser execution.
+- `node scripts/vendor-pdf.js` reproduced the archived renderer byte for byte.
+- `npm run package` produced `dist/patreon-reader-1.2.3.zip` with 54 verified
+  entries, a root manifest at version 1.2.3, and a size of 10,882,308 bytes.
+  SHA-256 is `70686c92b2f93bd7d34ce2122373bc4939f73aeb100fd809199287788c502402`.
+
+This checkpoint covers local tests against fixtures and packaging. Live Patreon
+was outside this verification. The 1.2.3 ZIP awaits submission and Chrome Web
+Store review.
+
 ## November 6, 2026 — CJK PDF fallback for U+5929
 
 The reported retained-collection packaging failure at U+5929 (天) reproduced in

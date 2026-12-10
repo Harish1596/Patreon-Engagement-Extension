@@ -451,22 +451,122 @@
   }
 
   function makeEpub(post, chapter) {
+    const title = escapeText(post.title);
     const content = renderHtml(post.body, post.assets, asset => asset.path);
     const folder = index => String(index + 1).padStart(3, "0");
-    const navigation = chapter ? `<nav aria-label="Chapter navigation"><p>${chapter.index ? `<a href="../${folder(chapter.index - 1)}/post.xhtml">Previous chapter</a> · ` : ""}<a href="../../nav.xhtml">Contents</a>${chapter.index + 1 < chapter.count ? ` · <a href="../${folder(chapter.index + 1)}/post.xhtml">Next chapter</a>` : ""}</p></nav>` : "";
-    const metadata = chapter ? "" : `<dl class="metadata"><div><dt>Creator</dt><dd>${escapeText(post.author)}</dd></div><div><dt>Download time</dt><dd>${escapeText(post.downloadedAt)}</dd></div><div><dt>Source</dt><dd><a href="${escapeAttribute(post.sourceUrl)}">${escapeText(post.sourceUrl)}</a></dd></div></dl>`;
-    const imageItems = post.assets.map((asset, index) => `<item id="image-${index + 1}" href="${asset.path}" media-type="${escapeAttribute(asset.type)}" />`).join("\n");
+    const previous = chapter?.index
+      ? `<a href="../${folder(chapter.index - 1)}/post.xhtml">Previous chapter</a> · `
+      : "";
+    const next = chapter && chapter.index + 1 < chapter.count
+      ? ` · <a href="../${folder(chapter.index + 1)}/post.xhtml">Next chapter</a>`
+      : "";
+    const navigation = chapter ? `<nav aria-label="Chapter navigation">
+  <p>${previous}<a href="../../nav.xhtml">Contents</a>${next}</p>
+</nav>` : "";
+    const metadata = chapter ? "" : `<dl class="metadata">
+  <div><dt>Creator</dt><dd>${escapeText(post.author)}</dd></div>
+  <div><dt>Download time</dt><dd>${escapeText(post.downloadedAt)}</dd></div>
+  <div><dt>Source</dt><dd><a href="${escapeAttribute(post.sourceUrl)}">${escapeText(post.sourceUrl)}</a></dd></div>
+</dl>`;
+    const imageItems = post.assets.map((asset, index) =>
+      `    <item id="image-${index + 1}" href="${asset.path}" media-type="${escapeAttribute(asset.type)}" />`
+    ).join("\n");
     const identifier = `urn:uuid:${crypto.randomUUID()}`;
-    const entries = [
+    const modifiedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    const chapterStylesheet = chapter ? "../../styles.css" : "styles.css";
+    const container = `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+    const styles = `body {
+  font-family: serif;
+  line-height: 1.55;
+  max-width: 42em;
+  margin: auto;
+}
+.metadata {
+  margin: 0 0 1.5em;
+  padding: 0 0 1em;
+  border-bottom: 1px solid #999;
+  font: 80%/1.45 sans-serif;
+}
+.metadata div {
+  display: grid;
+  grid-template-columns: 8em minmax(0,1fr);
+  gap: 1em;
+  margin: .35em 0;
+}
+.metadata dt {
+  font-weight: bold;
+}
+.metadata dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 1em auto;
+}
+a {
+  text-decoration: underline;
+}
+blockquote {
+  border-left: .2em solid #888;
+  padding-left: 1em;
+}`;
+    const contents = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <ol><li><a href="post.xhtml">${title}</a></li></ol>
+    </nav>
+  </body>
+</html>`;
+    const article = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>${title}</title>
+    <link rel="stylesheet" type="text/css" href="${chapterStylesheet}"/>
+  </head>
+  <body>
+    ${metadata}
+    <h1>${title}</h1>
+    ${content}
+    ${navigation}
+  </body>
+</html>`;
+    const packageDocument = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="book-id">${identifier}</dc:identifier>
+    <dc:title>${title}</dc:title>
+    <dc:creator>${escapeText(post.author)}</dc:creator>
+    <dc:source>${escapeText(post.sourceUrl)}</dc:source>
+    <dc:language>${escapeText(post.language)}</dc:language>
+    <meta property="dcterms:modified">${modifiedAt}</meta>
+  </metadata>
+  <manifest>
+    <item id="content" href="post.xhtml" media-type="application/xhtml+xml"/>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+${imageItems}
+  </manifest>
+  <spine><itemref idref="content"/></spine>
+</package>`;
+    return makeZip([
       { name: "mimetype", data: "application/epub+zip" },
-      { name: "META-INF/container.xml", data: `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>` },
-      { name: "EPUB/styles.css", data: "body{font-family:serif;line-height:1.55;max-width:42em;margin:auto}.metadata{margin:0 0 1.5em;padding:0 0 1em;border-bottom:1px solid #999;font:80%/1.45 sans-serif}.metadata div{display:grid;grid-template-columns:8em minmax(0,1fr);gap:1em;margin:.35em 0}.metadata dt{font-weight:bold}.metadata dd{margin:0;overflow-wrap:anywhere}img{display:block;max-width:100%;height:auto;margin:1em auto}a{text-decoration:underline}blockquote{border-left:.2em solid #888;padding-left:1em}" },
-      { name: "EPUB/nav.xhtml", data: `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Contents</title></head><body><nav epub:type="toc" xmlns:epub="http://www.idpf.org/2007/ops"><ol><li><a href="post.xhtml">${escapeText(post.title)}</a></li></ol></nav></body></html>` },
-      { name: "EPUB/post.xhtml", data: `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${escapeText(post.title)}</title><link rel="stylesheet" type="text/css" href="${chapter ? "../../styles.css" : "styles.css"}"/></head><body>${metadata}<h1>${escapeText(post.title)}</h1>${content}${navigation}</body></html>` },
-      { name: "EPUB/package.opf", data: `<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">${identifier}</dc:identifier><dc:title>${escapeText(post.title)}</dc:title><dc:creator>${escapeText(post.author)}</dc:creator><dc:source>${escapeText(post.sourceUrl)}</dc:source><dc:language>${escapeText(post.language)}</dc:language><meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/, "Z")}</meta></metadata><manifest><item id="content" href="post.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="css" href="styles.css" media-type="text/css"/>${imageItems}</manifest><spine><itemref idref="content"/></spine></package>` },
+      { name: "META-INF/container.xml", data: container },
+      { name: "EPUB/styles.css", data: styles },
+      { name: "EPUB/nav.xhtml", data: contents },
+      { name: "EPUB/post.xhtml", data: article },
+      { name: "EPUB/package.opf", data: packageDocument },
       ...post.assets.map(asset => ({ name: `EPUB/${asset.path}`, data: asset.bytes }))
-    ];
-    return makeZip(entries);
+    ]);
   }
 
   function markdownFor(post, chapter) {
@@ -578,7 +678,112 @@
     host = element("div", { "data-patreon-download-panel": "" });
     shadow = host.attachShadow({ mode: "open" });
     const style = element("style");
-    style.textContent = `:host{all:initial}*{box-sizing:border-box}[hidden]{display:none!important}section{position:fixed;z-index:2147483647;width:300px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;padding:18px;border:1px solid #dedee3;border-radius:16px;color:#202026;background:#fff;box-shadow:0 12px 48px #0003;font:14px/1.45 system-ui,sans-serif}header{display:flex;align-items:start;justify-content:space-between;gap:12px}h2{margin:0;font-size:18px}p{margin:5px 0 14px;color:#686872;font-size:12px}button{font:inherit;cursor:pointer;color:inherit;background:#f4f4f6;border:1px solid #dedee3;border-radius:8px;padding:8px 10px}button:hover{background:#e9e9ee}.close{padding:5px 9px}iframe{display:block;width:100%;height:144px;border:0}progress{display:block;width:100%;height:8px;margin:12px 0 0;accent-color:#b82d47}#export-status{min-height:18px;margin:10px 0 0}[data-tone=error]{color:#a32037}[data-tone=success]{color:#216e39}:focus-visible{outline:2px solid #b82d47;outline-offset:2px}@media(prefers-color-scheme:dark){section{color:#f2f2f5;background:#232326;border-color:#48484e}p{color:#b4b4be}button{background:#323237;border-color:#505058}button:hover{background:#414148}[data-tone=error]{color:#ff9bac}[data-tone=success]{color:#82d99b}}`;
+    style.textContent = `
+      :host {
+        all: initial;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none!important;
+      }
+      section {
+        position: fixed;
+        z-index: 2147483647;
+        width: 300px;
+        max-width: calc(100vw - 24px);
+        max-height: calc(100vh - 24px);
+        overflow: auto;
+        padding: 18px;
+        border: 1px solid #dedee3;
+        border-radius: 16px;
+        color: #202026;
+        background: #fff;
+        box-shadow: 0 12px 48px #0003;
+        font: 14px/1.45 system-ui,sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: start;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      h2 {
+        margin: 0;
+        font-size: 18px;
+      }
+      p {
+        margin: 5px 0 14px;
+        color: #686872;
+        font-size: 12px;
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+        color: inherit;
+        background: #f4f4f6;
+        border: 1px solid #dedee3;
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      button:hover {
+        background: #e9e9ee;
+      }
+      .close {
+        padding: 5px 9px;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 144px;
+        border: 0;
+      }
+      progress {
+        display: block;
+        width: 100%;
+        height: 8px;
+        margin: 12px 0 0;
+        accent-color: #b82d47;
+      }
+      #export-status {
+        min-height: 18px;
+        margin: 10px 0 0;
+      }
+      [data-tone=error] {
+        color: #a32037;
+      }
+      [data-tone=success] {
+        color: #216e39;
+      }
+      :focus-visible {
+        outline: 2px solid #b82d47;
+        outline-offset: 2px;
+      }
+      @media (prefers-color-scheme:dark) {
+        section {
+          color: #f2f2f5;
+          background: #232326;
+          border-color: #48484e;
+        }
+        p {
+          color: #b4b4be;
+        }
+        button {
+          background: #323237;
+          border-color: #505058;
+        }
+        button:hover {
+          background: #414148;
+        }
+        [data-tone=error] {
+          color: #ff9bac;
+        }
+        [data-tone=success] {
+          color: #82d99b;
+        }
+      }
+    `;
     dialog = element("section", { role: "dialog", "aria-modal": "true", "aria-labelledby": "export-heading", hidden: "" });
     const header = element("header");
     header.append(element("h2", { id: "export-heading" }, "Download post"));

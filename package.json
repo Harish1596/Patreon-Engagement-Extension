@@ -1,7 +1,7 @@
 {
   "name": "patreon-reader",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "scripts": {
     "assets": "node scripts/generate-assets.js",
     "test": "playwright test",
@@ -16,7 +16,6 @@
     "fontkit": "2.0.4",
     "jsdom": "26.1.0",
     "pdfjs-dist": "5.4.624",
-    "pdfmake": "0.3.13",
-    "terser": "5.44.1"
+    "pdfmake": "0.3.13"
   }
 }

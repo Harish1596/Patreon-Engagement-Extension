@@ -1,8 +1,12 @@
 /* One bounded render per disposable worker. No network requests are permitted. */
-importScripts('../vendor/pdfmake/pdfmake.min.js', '../vendor/pdfmake/vfs_fonts.js', '../vendor/pdfmake/coverage.js', '../shared/pdf.js');
+importScripts('../vendor/pdfmake/pdfmake.js', '../vendor/pdfmake/vfs_fonts.js', '../vendor/pdfmake/coverage.js', '../shared/pdf.js');
 self.fetch = () => Promise.reject(new Error('PDF network access is disabled.'));
 pdfMake.setUrlAccessPolicy(() => false);
 const { MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, MAX_SIDE } = PatreonPdf;
+const JPEG_START_OF_FRAME_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf
+]);
+
 function bytes(dataUrl) {
   const [header, ...parts] = dataUrl.split(',');
   const value = parts.join(',');
@@ -10,25 +14,64 @@ function bytes(dataUrl) {
 }
 function dimensions(data, type) {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  if (type === 'png' && data.length >= 24 && view.getUint32(0) === 0x89504e47) return [view.getUint32(16), view.getUint32(20)];
-  if (type === 'gif' && data.length >= 10) return [view.getUint16(6, true), view.getUint16(8, true)];
-  if (type === 'jpeg' && data[0] === 255 && data[1] === 216) {
-    for (let i = 2; i + 8 < data.length;) {
-      if (data[i] !== 255) break;
-      const marker = data[i + 1];
-      if (marker === 0xd9 || marker === 0xda) break;
-      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) return [view.getUint16(i + 7), view.getUint16(i + 5)];
-      const length = view.getUint16(i + 2); if (length < 2) break; i += length + 2;
+  if (type === 'png' && data.length >= 24 && view.getUint32(0) === 0x89504e47) {
+    // IHDR places the big-endian width and height after the signature and chunk header.
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    return [width, height];
+  }
+  if (type === 'gif' && data.length >= 10) {
+    // The logical screen descriptor follows the six-byte GIF header.
+    const width = view.getUint16(6, true);
+    const height = view.getUint16(8, true);
+    return [width, height];
+  }
+  if (type === 'jpeg' && data[0] === 0xff && data[1] === 0xd8) {
+    for (let offset = 2; offset + 8 < data.length;) {
+      if (data[offset] !== 0xff) break;
+      const marker = data[offset + 1];
+      if (marker === 0xd9 || marker === 0xda) break; // End of image or start of scan.
+      if (JPEG_START_OF_FRAME_MARKERS.has(marker)) {
+        // A frame header stores height before width, after length and sample precision.
+        const height = view.getUint16(offset + 5);
+        const width = view.getUint16(offset + 7);
+        return [width, height];
+      }
+      const segmentLength = view.getUint16(offset + 2);
+      if (segmentLength < 2) break;
+      offset += 2 + segmentLength;
     }
   }
   if (type === 'webp' && data.length >= 30) {
-    const kind = String.fromCharCode(...data.subarray(12, 16));
-    if (kind === 'VP8X') return [1 + data[24] + (data[25] << 8) + (data[26] << 16), 1 + data[27] + (data[28] << 8) + (data[29] << 16)];
-    if (kind === 'VP8L' && data[20] === 0x2f) return [1 + data[21] + ((data[22] & 63) << 8), 1 + (data[22] >> 6) + (data[23] << 2) + ((data[24] & 15) << 10)];
-    if (kind === 'VP8 ') return [view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff];
+    const chunkType = String.fromCharCode(...data.subarray(12, 16));
+    if (chunkType === 'VP8X') {
+      // Extended WebP stores each canvas dimension minus one in three little-endian bytes.
+      const widthMinusOne = view.getUint16(24, true) + (data[26] << 16);
+      const heightMinusOne = view.getUint16(27, true) + (data[29] << 16);
+      return [widthMinusOne + 1, heightMinusOne + 1];
+    }
+    const dimensionMask = 0x3fff; // WebP frame dimensions occupy 14 bits.
+    if (chunkType === 'VP8L' && data[20] === 0x2f) {
+      const packedDimensions = view.getUint32(21, true);
+      const widthMinusOne = packedDimensions & dimensionMask;
+      const heightMinusOne = (packedDimensions >>> 14) & dimensionMask;
+      return [widthMinusOne + 1, heightMinusOne + 1];
+    }
+    if (chunkType === 'VP8 ') {
+      const width = view.getUint16(26, true) & dimensionMask;
+      const height = view.getUint16(28, true) & dimensionMask;
+      return [width, height];
+    }
   }
-  if (type === 'avif') for (let i = 4; i + 16 <= data.length; i++) {
-    if (view.getUint32(i) === 0x69737065 && view.getUint32(i - 4) >= 20) return [view.getUint32(i + 8), view.getUint32(i + 12)];
+  if (type === 'avif') {
+    const spatialExtentsBox = 0x69737065; // 'ispe'
+    for (let offset = 4; offset + 16 <= data.length; offset++) {
+      if (view.getUint32(offset) === spatialExtentsBox && view.getUint32(offset - 4) >= 20) {
+        const width = view.getUint32(offset + 8);
+        const height = view.getUint32(offset + 12);
+        return [width, height];
+      }
+    }
   }
   throw new Error('The PDF image dimensions could not be validated.');
 }

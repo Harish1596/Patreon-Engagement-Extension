@@ -1,10 +1,14 @@
 # Local release packaging
 
-Current source version: **1.2.1**. The versioned upload artifact is
-`dist/patreon-reader-1.2.1.zip`. See the [1.2.1 release record](releases/1.2.1.md)
-for prepared changes, validation evidence and outstanding submission checks.
-The user confirmed 1.2.0 publication; its local ZIP and screenshots are historical
-artifacts, not packages of the current checkout.
+Version **1.2.3** is prepared for Chrome Web Store review. Upload
+`dist/patreon-reader-1.2.3.zip` from the item's Package tab. The archive
+contains `vendor/pdfmake/pdfmake.js`, built from the readable upstream browser
+bundle with the legacy Internet Explorer script fallback removed. See the
+[December 10 verification record](testing-history.md#december-10-2026--chrome-web-store-code-readability)
+for the archive checksum and test results.
+
+The existing ZIP predates the [export readability refactors](testing-history.md#december-10-2026--export-readability-refactors).
+Those changes were validated in a temporary ZIP.
 
 From the repository root, run `npm run package`. This uses Node.js plus the
 `zip` and `unzip` commands on PATH. It requires no new npm dependencies, makes no

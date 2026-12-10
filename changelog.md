@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3 — Prepared for Chrome Web Store review
+
+- Package the readable pdfmake renderer and remove the legacy Internet Explorer
+  script fallback flagged during review. PDF export continues to run locally.
+
 ## 1.2.2 — Prepared for release
 
 Prepared locally on November 11, 2026. Store upload or publication has not been
