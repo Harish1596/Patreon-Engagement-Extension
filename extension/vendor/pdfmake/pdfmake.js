@@ -26961,24 +26961,41 @@ $557adaaeb0c7885f$exports = $557adaaeb0c7885f$var$LineBreaker;
 ;// ./node_modules/png-js/lib/png-js.browser.js
 
 
-const png_js_browser_inflate = (data, callback, limit) => {
-  (async () => {
-    const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-    const chunks = []; let size = 0;
-    try {
-      for (;;) {
-        const next = await reader.read(); if (next.done) break;
-        size += next.value.length;
-        if (size > limit) throw new Error('The inflated PNG exceeds its declared pixel dimensions.');
-        chunks.push(next.value);
-      }
-      const result = new Uint8Array(size); let offset = 0;
-      for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
-      return result;
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  })().then(result => callback(null, result), error => callback(error));
+// Inserted into pdfmake by vendor-pdf.js. Inflate within the existing PDF worker.
+async function inflatePngWithinLimit(data, limit) {
+  const reader = new Blob([data]).stream()
+    .pipeThrough(new DecompressionStream('deflate'))
+    .getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > limit) throw new Error('The inflated PNG exceeds its declared pixel dimensions.');
+      chunks.push(value);
+    }
+    const result = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return result;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function png_js_browser_inflate(data, limit, callback) {
+  inflatePngWithinLimit(data, limit).then(
+    result => callback(null, result),
+    error => callback(error)
+  );
   return () => {};
-};
+}
 
 class PNG {
   static decode(path, fn) {
@@ -27138,7 +27155,12 @@ class PNG {
   }
 
   decodePixels(fn) {
-    return ((data, callback) => png_js_browser_inflate(data, callback, this.width * this.height * 8 + this.height * 8 + 65536))(new Uint8Array(this.imgData), (err, data) => {
+    const maxBytesPerPixel = 8; // 16-bit RGBA
+    const maxFilterBytesPerRow = 8; // Allow one filter byte per interlace pass.
+    const inflateSlackBytes = 65536;
+    const maxInflatedBytes = this.height * (this.width * maxBytesPerPixel + maxFilterBytesPerRow) + inflateSlackBytes;
+    const compressedPixels = new Uint8Array(this.imgData);
+    return png_js_browser_inflate(compressedPixels, maxInflatedBytes, (err, data) => {
       if (err) {
         throw err;
       }

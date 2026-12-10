@@ -7,7 +7,7 @@ files in scripts/pdf-fonts. Cuneiform and CJK regular faces serve all style alia
 vfs_cjk.js is loaded locally only when document text selects NotoSansSC; ordinary
 Latin/Cuneiform PDFs do not load its font data. The CJK glyph design uses the SC locale.
 The browser bundle is rebuilt
-with a reviewed PNG adapter: bounded DecompressionStream inflation runs
+with the PNG adapter in scripts/pdf-png-inflate.js. Bounded DecompressionStream inflation runs
 inside our existing PDF worker. Its cap derives from the declared dimensions
 and maximum PNG bit depth. This avoids unbounded inflation and Blob workers
 under strict extension CSP. The readable upstream browser build is packaged
@@ -28,7 +28,7 @@ The pdfmake bundle retains its third-party license comments.
 
 SHA-256:
 
-2989a7f33cdc3c3b09663be33cf010c4fb26a3ecb9039f61d0b66654a93caf03  pdfmake.js
+204152b0d22a25e73180c42a2c42bba2a622d5a873b894b74a3754ad574a4c67  pdfmake.js
 75ed32243ebbc85abec68f41fd2f4e3dad1156e2c995f09e7807c145e7d9ffee  vfs_fonts.js
 9da1acfb96b7cbbf4793159b70f18b7b5fd93597d72db06746e22d9b0075b1f8  vfs_cjk.js
 34f3d8e278cb5fd799a51ce24393314b02000d7d349359e9bc2a8c4dcfe5fc56  coverage.js

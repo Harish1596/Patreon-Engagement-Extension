@@ -107,31 +107,23 @@ replaceInBundle(
 
 // png-js otherwise starts a Blob worker for each PNG inflate. The PDF renderer
 // already has its own disposable worker; decode there under script-src 'self'.
-const marker = 'const png_js_browser_inflate = unzlib ;';
-if (bundle.split(marker).length !== 2) throw new Error('The pdfmake PNG adapter changed; review the worker patch.');
-bundle = bundle.replace(marker, `const png_js_browser_inflate = (data, callback, limit) => {
-  (async () => {
-    const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-    const chunks = []; let size = 0;
-    try {
-      for (;;) {
-        const next = await reader.read(); if (next.done) break;
-        size += next.value.length;
-        if (size > limit) throw new Error('The inflated PNG exceeds its declared pixel dimensions.');
-        chunks.push(next.value);
-      }
-      const result = new Uint8Array(size); let offset = 0;
-      for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
-      return result;
-    } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  })().then(result => callback(null, result), error => callback(error));
-  return () => {};
-};`);
-const decodeMarker = 'return png_js_browser_inflate(new Uint8Array(this.imgData),';
-if (bundle.split(decodeMarker).length !== 2) throw new Error('The PNG dimension adapter changed; review the patch.');
-bundle = bundle.replace(decodeMarker, 'return ((data, callback) => png_js_browser_inflate(data, callback, this.width * this.height * 8 + this.height * 8 + 65536))(new Uint8Array(this.imgData),');
+replaceInBundle(
+  /^const png_js_browser_inflate = unzlib ;$/gm,
+  fs.readFileSync(path.join(__dirname, 'pdf-png-inflate.js'), 'utf8').trimEnd(),
+  'the PNG worker adapter'
+);
+replaceInBundle(
+  /^    return png_js_browser_inflate\(new Uint8Array\(this\.imgData\), \(err, data\) => \{$/gm,
+  `    const maxBytesPerPixel = 8; // 16-bit RGBA
+    const maxFilterBytesPerRow = 8; // Allow one filter byte per interlace pass.
+    const inflateSlackBytes = 65536;
+    const maxInflatedBytes = this.height * (this.width * maxBytesPerPixel + maxFilterBytesPerRow) + inflateSlackBytes;
+    const compressedPixels = new Uint8Array(this.imgData);
+    return png_js_browser_inflate(compressedPixels, maxInflatedBytes, (err, data) => {`,
+  'the PNG dimension limit'
+);
 // The upstream source maps are outside the extension package.
 bundle = bundle.replace(/^\/\/# sourceMappingURL=.*\n?/gm, '').replace(/[^\S\n]+$/gm, '');
 fs.writeFileSync(path.join(target, 'pdfmake.js'), bundle.trimEnd() + '\n');
 const hashes = ['pdfmake.js', ...groups.keys(), 'coverage.js', ...licenses.keys()].map(name => `${crypto.createHash('sha256').update(fs.readFileSync(path.join(target, name))).digest('hex')}  ${name}`).join('\n');
-fs.writeFileSync(path.join(target, 'README.md'), `# Packaged PDF renderer\n\npdfmake ${require('pdfmake/package.json').version}, pinned by package-lock.json.\nRegenerate with npm ci --ignore-scripts followed by node scripts/vendor-pdf.js.\nThe original Roboto VFS is retained for explicit SVG font references. Primary Noto Sans, Cuneiform and CJK fallback fonts come from pinned, hash-verified\nfiles in scripts/pdf-fonts. Cuneiform and CJK regular faces serve all style aliases.\nvfs_cjk.js is loaded locally only when document text selects NotoSansSC; ordinary\nLatin/Cuneiform PDFs do not load its font data. The CJK glyph design uses the SC locale.\nThe browser bundle is rebuilt\nwith a reviewed PNG adapter: bounded DecompressionStream inflation runs\ninside our existing PDF worker. Its cap derives from the declared dimensions\nand maximum PNG bit depth. This avoids unbounded inflation and Blob workers\nunder strict extension CSP. The readable upstream browser build is packaged\nwithout minification. It uses native Object.create and globalThis, and omits\nFileSaver, window-based output helpers, and fflate Blob-worker generation.\nEmbedded Unicode, color profile and font assets are data used by the renderer.\ncoverage.js records each family's common face coverage and their supported union.\n\nSource: https://github.com/bpampuch/pdfmake\nRoboto source/license: https://github.com/googlefonts/roboto\nRoboto is licensed under Apache-2.0; see ROBOTO-LICENSE.\n${fontSources.join("\n")}\nNoto fonts are licensed under SIL OFL-1.1; see NOTO-SANS-LICENSE and NOTO-SANS-SC-LICENSE.\nUnmodified source files, licenses and provenance hashes are committed for offline rebuilds.\nThe pdfmake bundle retains its third-party license comments.\n\nSHA-256:\n\n${hashes}\n`);
+fs.writeFileSync(path.join(target, 'README.md'), `# Packaged PDF renderer\n\npdfmake ${require('pdfmake/package.json').version}, pinned by package-lock.json.\nRegenerate with npm ci --ignore-scripts followed by node scripts/vendor-pdf.js.\nThe original Roboto VFS is retained for explicit SVG font references. Primary Noto Sans, Cuneiform and CJK fallback fonts come from pinned, hash-verified\nfiles in scripts/pdf-fonts. Cuneiform and CJK regular faces serve all style aliases.\nvfs_cjk.js is loaded locally only when document text selects NotoSansSC; ordinary\nLatin/Cuneiform PDFs do not load its font data. The CJK glyph design uses the SC locale.\nThe browser bundle is rebuilt\nwith the PNG adapter in scripts/pdf-png-inflate.js. Bounded DecompressionStream inflation runs\ninside our existing PDF worker. Its cap derives from the declared dimensions\nand maximum PNG bit depth. This avoids unbounded inflation and Blob workers\nunder strict extension CSP. The readable upstream browser build is packaged\nwithout minification. It uses native Object.create and globalThis, and omits\nFileSaver, window-based output helpers, and fflate Blob-worker generation.\nEmbedded Unicode, color profile and font assets are data used by the renderer.\ncoverage.js records each family's common face coverage and their supported union.\n\nSource: https://github.com/bpampuch/pdfmake\nRoboto source/license: https://github.com/googlefonts/roboto\nRoboto is licensed under Apache-2.0; see ROBOTO-LICENSE.\n${fontSources.join("\n")}\nNoto fonts are licensed under SIL OFL-1.1; see NOTO-SANS-LICENSE and NOTO-SANS-SC-LICENSE.\nUnmodified source files, licenses and provenance hashes are committed for offline rebuilds.\nThe pdfmake bundle retains its third-party license comments.\n\nSHA-256:\n\n${hashes}\n`);
