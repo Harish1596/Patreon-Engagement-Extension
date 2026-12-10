@@ -48,6 +48,16 @@ for (const location of ["manifest", "package", "lock", "lockRoot"]) {
   });
 }
 
+test("packages the readable PDF worker bundle without legacy script construction", () => {
+  const { files } = readPackage(project);
+  const renderer = files.get("vendor/pdfmake/pdfmake.js").toString("utf8");
+  assert.match(renderer, /\nclass PDFDocument\b/);
+  assert.match(renderer, /module\.exports = Object\.create;/);
+  assert.doesNotMatch(renderer, /ActiveXObject|document\.F=Object|new Function\(|FileSaver|new Worker\(/);
+  assert.equal(files.has("vendor/pdfmake/pdfmake.min.js"), false);
+  assert.match(files.get("export/pdf-worker.js").toString("utf8"), /importScripts\('\.\.\/vendor\/pdfmake\/pdfmake\.js'/);
+});
+
 test("rejects missing files, unsafe resources, and unlisted manifest/popup assets", t => {
   const root = fixture(t), popup = path.join(root, "extension/popup/popup.html");
   const original = fs.readFileSync(popup);

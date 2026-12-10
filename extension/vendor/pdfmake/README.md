@@ -10,7 +10,10 @@ The browser bundle is rebuilt
 with a reviewed PNG adapter: bounded DecompressionStream inflation runs
 inside our existing PDF worker. Its cap derives from the declared dimensions
 and maximum PNG bit depth. This avoids unbounded inflation and Blob workers
-under strict extension CSP. Terser minifies the result, retaining license comments.
+under strict extension CSP. The readable upstream browser build is packaged
+without minification. It uses native Object.create and globalThis, and omits
+FileSaver, window-based output helpers, and fflate Blob-worker generation.
+Embedded Unicode, color profile and font assets are data used by the renderer.
 coverage.js records each family's common face coverage and their supported union.
 
 Source: https://github.com/bpampuch/pdfmake
@@ -25,7 +28,7 @@ The pdfmake bundle retains its third-party license comments.
 
 SHA-256:
 
-5b42f3f679f585c87be3d154f0fef7b43e4999115d4f487765d96ac36c8acda0  pdfmake.min.js
+2989a7f33cdc3c3b09663be33cf010c4fb26a3ecb9039f61d0b66654a93caf03  pdfmake.js
 75ed32243ebbc85abec68f41fd2f4e3dad1156e2c995f09e7807c145e7d9ffee  vfs_fonts.js
 9da1acfb96b7cbbf4793159b70f18b7b5fd93597d72db06746e22d9b0075b1f8  vfs_cjk.js
 34f3d8e278cb5fd799a51ce24393314b02000d7d349359e9bc2a8c4dcfe5fc56  coverage.js

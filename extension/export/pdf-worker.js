@@ -1,5 +1,5 @@
 /* One bounded render per disposable worker. No network requests are permitted. */
-importScripts('../vendor/pdfmake/pdfmake.min.js', '../vendor/pdfmake/vfs_fonts.js', '../vendor/pdfmake/coverage.js', '../shared/pdf.js');
+importScripts('../vendor/pdfmake/pdfmake.js', '../vendor/pdfmake/vfs_fonts.js', '../vendor/pdfmake/coverage.js', '../shared/pdf.js');
 self.fetch = () => Promise.reject(new Error('PDF network access is disabled.'));
 pdfMake.setUrlAccessPolicy(() => false);
 const { MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, MAX_SIDE } = PatreonPdf;

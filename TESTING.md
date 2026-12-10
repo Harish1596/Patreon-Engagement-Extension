@@ -6,6 +6,14 @@ inventory, and UI-drift investigation procedure as architectural evidence.
 Its observations are distinct from the synthetic and installed-extension tests
 below; documenting the captures does not establish live behavioral coverage.
 
+## Current release — December 10, 2026
+
+Version **1.2.3** packages the readable pdfmake renderer for Chrome Web Store
+review. Run `npm run check`, `npm run test:tooling`, `npm test`, and
+`npm run test:brave` for local validation. Use `npm run package` to build the
+upload ZIP. The [December 10 verification record](docs/testing-history.md#december-10-2026--chrome-web-store-code-readability)
+covers the release artifact, PDF tests and evidence limits.
+
 ## November 11, 2026 — Version 1.2.2 metadata
 
 Manifest, package and both root lockfile version fields now match **1.2.2**.
@@ -117,7 +125,7 @@ payloads were saved. Full export/installed-extension suites and release packagin
 were not rerun for this scoped background fix. The existing release ZIP predates
 this change.
 
-## Current release status — November 6, 2026
+## Release checkpoint — November 6, 2026
 
 Source metadata is **1.2.1**. A validated local release ZIP is recorded in the
 1.2.1 release notes; store upload or publication has not been confirmed. The user confirmed 1.2.0 approval/publication
@@ -1892,11 +1900,9 @@ Node tooling cases passed**, plus syntax and whitespace checks. Chrome skips
 the Brave-only installed test intentionally. Detailed dated results, earlier
 failures/retries, and original browser/OS versions are retained in
 [testing history](docs/testing-history.md); historical counts are not current totals.
-The current local release target is **1.2.1**; 1.2.0 publication was confirmed
-by the user. Confirm the dashboard's highest uploaded version before submitting
-1.2.1; repository checks do not inspect that account. The 1.1.0 feature release consolidated the local 1.3.9
-development series. Historical version numbers below describe their original
-checkpoints, not the current release metadata.
+The user confirmed 1.2.0 publication. The 1.1.0 feature release consolidated
+the local 1.3.9 development series. Historical version numbers below describe
+their original checkpoints.
 
 The subsequent swatch-order change also passed 28 Chrome and 29 Brave cases,
 including exact visual-order semantics via DOM order, keyboard navigation, and
