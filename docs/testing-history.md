@@ -4,6 +4,31 @@ Dated verification records for the Patreon extension. These are historical
 results, not claims that every browser or live-site variant is currently verified.
 Use [TESTING.md](../TESTING.md) for current commands and the release checklist.
 
+## December 10, 2026 — Export readability refactors
+
+Formatted the panel styles and EPUB templates, extracted collection chapter
+preparation and browser handoff, and made the PDF image-header reads and
+bounded PNG adapter easier to inspect.
+
+- `npm run check` passed for 100 JavaScript files.
+  `npm run test:tooling` passed all 164 cases.
+- `npm test -- --workers=2` passed 174 Chrome cases with three Brave-only
+  skips. `npm run test:brave -- --workers=2` passed all 177 cases, including
+  installed PDF downloads. A focused case verified navigation across a skipped
+  EPUB chapter in both browsers.
+- The initial refactor sent combined PDF chapters through the individual PDF
+  path. Restoring the structured chapter format resolved the timeout. The
+  focused PDF and download-completion rerun passed all 11 cases.
+- Parsed panel CSS matched the previous rules in cascade order. An ad hoc
+  comparison of 14,000 synthetic image headers matched the previous PDF
+  dimensions and rejection results. `node scripts/vendor-pdf.js` reproduced the
+  checked-in vendor assets.
+- Packaging validated all 54 entries in a temporary ZIP of the current source.
+  The existing Chrome Web Store ZIP kept its original checksum.
+
+Verification used local fixtures and the installed extension. Live Patreon and
+Chrome Web Store review were outside this checkpoint.
+
 ## December 10, 2026 — Chrome Web Store code readability
 
 Chrome Web Store review flagged the legacy Internet Explorer `Object.create`

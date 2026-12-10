@@ -7,6 +7,9 @@ bundle with the legacy Internet Explorer script fallback removed. See the
 [December 10 verification record](testing-history.md#december-10-2026--chrome-web-store-code-readability)
 for the archive checksum and test results.
 
+The existing ZIP predates the [export readability refactors](testing-history.md#december-10-2026--export-readability-refactors).
+Those changes were validated in a temporary ZIP.
+
 From the repository root, run `npm run package`. This uses Node.js plus the
 `zip` and `unzip` commands on PATH. It requires no new npm dependencies, makes no
 network requests, and does not publish to a store. On systems without those

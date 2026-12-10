@@ -6,13 +6,17 @@ inventory, and UI-drift investigation procedure as architectural evidence.
 Its observations are distinct from the synthetic and installed-extension tests
 below; documenting the captures does not establish live behavioral coverage.
 
-## Current release — December 10, 2026
+## Current source validation
+
+Run `npm run check`, `npm run test:tooling`, `npm test`, and
+`npm run test:brave`. The [export readability checkpoint](docs/testing-history.md#december-10-2026--export-readability-refactors)
+records validation of the current source and a temporary ZIP.
+
+## Chrome Web Store package — December 10, 2026
 
 Version **1.2.3** packages the readable pdfmake renderer for Chrome Web Store
-review. Run `npm run check`, `npm run test:tooling`, `npm test`, and
-`npm run test:brave` for local validation. Use `npm run package` to build the
-upload ZIP. The [December 10 verification record](docs/testing-history.md#december-10-2026--chrome-web-store-code-readability)
-covers the release artifact, PDF tests and evidence limits.
+review. The existing `dist/patreon-reader-1.2.3.zip` is the earlier artifact
+documented in the [Chrome Web Store readability checkpoint](docs/testing-history.md#december-10-2026--chrome-web-store-code-readability).
 
 ## November 11, 2026 — Version 1.2.2 metadata
 
